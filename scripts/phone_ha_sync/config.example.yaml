@@ -1,0 +1,12 @@
+phone:
+  ip: "100.x.x.x"        # Your phone's Tailscale IP  (check with: tailscale ip -4)
+  port: 8765              # Port phone_server.py listens on
+  timeout: 10             # Seconds before giving up on a request
+
+home_assistant:
+  url: "http://homeassistant.local:8123"   # or http://<ha-tailscale-ip>:8123
+  token: "your-long-lived-access-token"    # HA → Profile → Long-Lived Access Tokens
+
+sync:
+  interval_seconds: 60    # How often to poll the phone
+  entity_prefix: "phone"  # Sensor names: sensor.phone_battery_level, etc.

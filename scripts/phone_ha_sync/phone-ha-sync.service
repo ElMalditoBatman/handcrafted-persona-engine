@@ -1,0 +1,17 @@
+[Unit]
+Description=Phone → Home Assistant sensor sync
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust these paths to match your setup
+WorkingDirectory=/opt/phone-ha-sync
+ExecStart=/usr/bin/python3 /opt/phone-ha-sync/ha_sync.py /opt/phone-ha-sync/config.yaml
+Restart=on-failure
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
