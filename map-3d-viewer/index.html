@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>3D Address Explorer</title>
+  <style>
+    :root {
+      --bg: #101216;
+      --panel: rgba(18, 20, 26, 0.88);
+      --panel-border: rgba(255, 255, 255, 0.10);
+      --text: #eef1f6;
+      --text-dim: #9aa3b2;
+      --accent: #4c8dff;
+      --accent-hover: #6ba1ff;
+      --danger: #ff5d5d;
+      --radius: 14px;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html, body {
+      height: 100%;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      overflow: hidden;
+    }
+
+    #map-container {
+      position: absolute;
+      inset: 0;
+    }
+
+    gmp-map-3d {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* ---------- Search bar ---------- */
+    #search-bar {
+      position: absolute;
+      top: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 8px;
+      width: min(620px, calc(100% - 32px));
+      padding: 10px;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: var(--radius);
+      backdrop-filter: blur(14px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      z-index: 10;
+    }
+
+    #address-input {
+      flex: 1;
+      min-width: 0;
+      padding: 12px 14px;
+      font-size: 15px;
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid transparent;
+      border-radius: 10px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    #address-input::placeholder { color: var(--text-dim); }
+    #address-input:focus { border-color: var(--accent); }
+
+    .btn {
+      padding: 12px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #fff;
+      background: var(--accent);
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s, opacity 0.15s;
+    }
+
+    .btn:hover { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.5; cursor: wait; }
+
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+    }
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.16); }
+
+    /* ---------- Toolbar (bottom) ---------- */
+    #toolbar {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      gap: 8px;
+      padding: 8px;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: var(--radius);
+      backdrop-filter: blur(14px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      z-index: 10;
+    }
+
+    #toolbar.visible { display: flex; }
+
+    #location-label {
+      position: absolute;
+      top: 92px;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: min(620px, calc(100% - 32px));
+      padding: 8px 16px;
+      font-size: 13px;
+      color: var(--text-dim);
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 999px;
+      backdrop-filter: blur(14px);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: none;
+      z-index: 10;
+    }
+
+    #location-label.visible { display: block; }
+
+    /* ---------- Toast ---------- */
+    #toast {
+      position: absolute;
+      bottom: 90px;
+      left: 50%;
+      transform: translateX(-50%) translateY(12px);
+      padding: 12px 20px;
+      font-size: 14px;
+      background: var(--danger);
+      color: #fff;
+      border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s, transform 0.25s;
+      z-index: 30;
+      max-width: calc(100% - 32px);
+      text-align: center;
+    }
+
+    #toast.visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* ---------- API key overlay ---------- */
+    #key-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background:
+        radial-gradient(1200px 600px at 70% -10%, rgba(76, 141, 255, 0.18), transparent),
+        var(--bg);
+      z-index: 100;
+      padding: 16px;
+    }
+
+    #key-overlay.hidden { display: none; }
+
+    .key-card {
+      width: min(480px, 100%);
+      padding: 32px;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 18px;
+      backdrop-filter: blur(14px);
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+    }
+
+    .key-card h1 {
+      font-size: 22px;
+      margin-bottom: 8px;
+    }
+
+    .key-card p {
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--text-dim);
+      margin-bottom: 18px;
+    }
+
+    .key-card a { color: var(--accent); }
+
+    .key-card ol {
+      font-size: 13px;
+      color: var(--text-dim);
+      line-height: 1.7;
+      margin: 0 0 18px 18px;
+    }
+
+    #api-key-input {
+      width: 100%;
+      padding: 12px 14px;
+      font-size: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--panel-border);
+      border-radius: 10px;
+      outline: none;
+      margin-bottom: 14px;
+    }
+
+    #api-key-input:focus { border-color: var(--accent); }
+
+    .key-card .btn { width: 100%; }
+
+    .key-hint {
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--text-dim);
+      text-align: center;
+    }
+
+    /* ---------- Spinner ---------- */
+    .spinner {
+      display: inline-block;
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      vertical-align: -2px;
+      margin-right: 6px;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    @media (max-width: 560px) {
+      #search-bar { flex-wrap: wrap; }
+      #search-bar .btn { flex: 1; }
+    }
+  </style>
+</head>
+<body>
+  <div id="map-container"></div>
+
+  <!-- API key entry -->
+  <div id="key-overlay">
+    <div class="key-card">
+      <h1>🌍 3D Address Explorer</h1>
+      <p>
+        Type any address and fly to a photorealistic 3D view of it, powered by
+        Google Maps. To start, paste your Google Maps API key. It is stored only
+        in your browser (localStorage) and sent only to Google.
+      </p>
+      <ol>
+        <li>Create a key in the <a href="https://console.cloud.google.com/google/maps-apis/credentials" target="_blank" rel="noopener">Google Cloud Console</a></li>
+        <li>Enable the <strong>Maps JavaScript API</strong> and <strong>Geocoding API</strong> on your project</li>
+        <li>Make sure billing is enabled (both have a free monthly tier)</li>
+      </ol>
+      <input id="api-key-input" type="text" placeholder="AIza..." autocomplete="off" spellcheck="false">
+      <button id="key-submit" class="btn">Start exploring</button>
+      <div class="key-hint">Your key never leaves this page except in requests to Google Maps.</div>
+    </div>
+  </div>
+
+  <!-- Search UI -->
+  <div id="search-bar" style="display:none">
+    <input id="address-input" type="text" placeholder="Enter an address, landmark or place…" autocomplete="off">
+    <button id="search-btn" class="btn">View in 3D</button>
+    <button id="change-key-btn" class="btn btn-ghost" title="Change API key">🔑</button>
+  </div>
+
+  <div id="location-label"></div>
+
+  <div id="toolbar">
+    <button id="orbit-btn" class="btn btn-ghost">⟳ Orbit</button>
+    <button id="top-btn" class="btn btn-ghost">⬇ Top-down</button>
+    <button id="street-btn" class="btn btn-ghost">👁 Low angle</button>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const STORAGE_KEY = 'gmaps-3d-explorer-key';
+
+    const els = {
+      overlay: document.getElementById('key-overlay'),
+      keyInput: document.getElementById('api-key-input'),
+      keySubmit: document.getElementById('key-submit'),
+      searchBar: document.getElementById('search-bar'),
+      addressInput: document.getElementById('address-input'),
+      searchBtn: document.getElementById('search-btn'),
+      changeKeyBtn: document.getElementById('change-key-btn'),
+      toolbar: document.getElementById('toolbar'),
+      orbitBtn: document.getElementById('orbit-btn'),
+      topBtn: document.getElementById('top-btn'),
+      streetBtn: document.getElementById('street-btn'),
+      locationLabel: document.getElementById('location-label'),
+      mapContainer: document.getElementById('map-container'),
+      toast: document.getElementById('toast'),
+    };
+
+    let map3d = null;
+    let geocoder = null;
+    let marker = null;
+    let Marker3DElement = null;
+    let currentTarget = null;   // { lat, lng, altitude }
+    let toastTimer = null;
+
+    function showToast(message, ms = 5000) {
+      els.toast.textContent = message;
+      els.toast.classList.add('visible');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => els.toast.classList.remove('visible'), ms);
+    }
+
+    function setSearching(busy) {
+      els.searchBtn.disabled = busy;
+      els.searchBtn.innerHTML = busy ? '<span class="spinner"></span>Searching…' : 'View in 3D';
+    }
+
+    // Official Google Maps JS API bootstrap loader.
+    function loadMapsApi(key) {
+      (g => { var h, a, k, p = "The Google Maps JavaScript API", c = "google", l = "importLibrary", q = "__ib__", m = document, b = window; b = b[c] || (b[c] = {}); var d = b.maps || (b.maps = {}), r = new Set, e = new URLSearchParams, u = () => h || (h = new Promise(async (f, n) => { await (a = m.createElement("script")); e.set("libraries", [...r] + ""); for (k in g) e.set(k.replace(/[A-Z]/g, t => "_" + t[0].toLowerCase()), g[k]); e.set("callback", c + ".maps." + q); a.src = `https://maps.${c}apis.com/maps/api/js?` + e; d[q] = f; a.onerror = () => h = n(Error(p + " could not load.")); a.nonce = m.querySelector("script[nonce]")?.nonce || ""; m.head.append(a) })); d[l] ? console.warn(p + " only loads once. Ignoring:", g) : d[l] = (f, ...n) => r.add(f) && u().then(() => d[l](f, ...n)) })({
+        key,
+        v: 'alpha', // Photorealistic 3D maps live in the alpha channel
+      });
+    }
+
+    async function initApp(key) {
+      try {
+        loadMapsApi(key);
+
+        const maps3dLib = await google.maps.importLibrary('maps3d');
+        const Map3DElement = maps3dLib.Map3DElement;
+        Marker3DElement = maps3dLib.Marker3DElement || null;
+        await google.maps.importLibrary('geocoding');
+        geocoder = new google.maps.Geocoder();
+
+        map3d = new Map3DElement({
+          center: { lat: 48.858370, lng: 2.294481, altitude: 150 }, // Eiffel Tower to start
+          tilt: 67.5,
+          range: 1500,
+          heading: 0,
+        });
+        if (maps3dLib.MapMode) map3d.mode = maps3dLib.MapMode.HYBRID;
+
+        els.mapContainer.replaceChildren(map3d);
+        els.overlay.classList.add('hidden');
+        els.searchBar.style.display = 'flex';
+        els.toolbar.classList.add('visible');
+        els.addressInput.focus();
+      } catch (err) {
+        console.error(err);
+        localStorage.removeItem(STORAGE_KEY);
+        els.overlay.classList.remove('hidden');
+        showToast('Could not load Google Maps with that key. Check the key and the APIs enabled on your project.');
+      }
+    }
+
+    async function searchAddress() {
+      const query = els.addressInput.value.trim();
+      if (!query || !geocoder || !map3d) return;
+
+      setSearching(true);
+      try {
+        const { results } = await geocoder.geocode({ address: query });
+        if (!results || !results.length) throw new Error('no results');
+
+        const best = results[0];
+        const loc = best.geometry.location;
+        const target = { lat: loc.lat(), lng: loc.lng(), altitude: 0 };
+        currentTarget = target;
+
+        // Scale the viewing distance to how big the geocoded area is:
+        // a house gets a close-up, a whole city gets a wide shot.
+        let range = 500;
+        const viewport = best.geometry.viewport;
+        if (viewport && google.maps.geometry?.spherical) {
+          const diag = google.maps.geometry.spherical.computeDistanceBetween(
+            viewport.getNorthEast(), viewport.getSouthWest());
+          range = Math.min(Math.max(diag * 0.9, 250), 60000);
+        }
+
+        map3d.flyCameraTo({
+          endCamera: {
+            center: { ...target, altitude: 50 },
+            tilt: 65,
+            range,
+            heading: 0,
+          },
+          durationMillis: 3500,
+        });
+
+        placeMarker(target, best.formatted_address);
+        els.locationLabel.textContent = '📍 ' + best.formatted_address;
+        els.locationLabel.classList.add('visible');
+      } catch (err) {
+        console.error(err);
+        showToast(`No location found for “${query}”. Try a more specific address.`);
+      } finally {
+        setSearching(false);
+      }
+    }
+
+    function placeMarker(target, label) {
+      if (!Marker3DElement) return;
+      if (marker) marker.remove();
+      marker = new Marker3DElement({
+        position: { lat: target.lat, lng: target.lng, altitude: 20 },
+        altitudeMode: 'RELATIVE_TO_GROUND',
+        extruded: true,
+        label,
+      });
+      map3d.append(marker);
+    }
+
+    function flyTo(tilt, range, orbit = false) {
+      if (!map3d || !currentTarget) {
+        showToast('Search for an address first.');
+        return;
+      }
+      const camera = {
+        center: { ...currentTarget, altitude: 50 },
+        tilt,
+        range,
+        heading: map3d.heading ?? 0,
+      };
+      if (orbit) {
+        map3d.flyCameraAround({ camera, durationMillis: 30000, rounds: 1 });
+      } else {
+        map3d.flyCameraTo({ endCamera: camera, durationMillis: 2000 });
+      }
+    }
+
+    // ---------- Wire up UI ----------
+    els.keySubmit.addEventListener('click', () => {
+      const key = els.keyInput.value.trim();
+      if (!key) { showToast('Please paste an API key.'); return; }
+      localStorage.setItem(STORAGE_KEY, key);
+      initApp(key);
+    });
+
+    els.keyInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') els.keySubmit.click();
+    });
+
+    els.searchBtn.addEventListener('click', searchAddress);
+    els.addressInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') searchAddress();
+    });
+
+    els.changeKeyBtn.addEventListener('click', () => {
+      localStorage.removeItem(STORAGE_KEY);
+      location.reload();
+    });
+
+    els.orbitBtn.addEventListener('click', () => flyTo(65, 700, true));
+    els.topBtn.addEventListener('click', () => flyTo(0, 900));
+    els.streetBtn.addEventListener('click', () => flyTo(80, 250));
+
+    // Auto-start with a saved key.
+    const savedKey = localStorage.getItem(STORAGE_KEY);
+    if (savedKey) {
+      els.keyInput.value = savedKey;
+      initApp(savedKey);
+    }
+  </script>
+</body>
+</html>
