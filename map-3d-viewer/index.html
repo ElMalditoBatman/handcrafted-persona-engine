@@ -110,6 +110,18 @@
     }
     .btn-wire-active:hover { background: rgba(0, 255, 170, 0.25); }
 
+    .btn-live-active {
+      background: rgba(76, 141, 255, 0.18);
+      color: #7db0ff;
+      box-shadow: inset 0 0 0 1px rgba(76, 141, 255, 0.55);
+      animation: livePulse 2s ease-in-out infinite;
+    }
+    .btn-live-active:hover { background: rgba(76, 141, 255, 0.3); }
+
+    @keyframes livePulse {
+      50% { box-shadow: inset 0 0 0 1px rgba(76, 141, 255, 0.9), 0 0 14px rgba(76, 141, 255, 0.55); }
+    }
+
     /* ---------- Toolbar (bottom) ---------- */
     #toolbar {
       position: absolute;
@@ -318,6 +330,7 @@
   <div id="location-label"></div>
 
   <div id="toolbar">
+    <button id="live-btn" class="btn btn-ghost" title="Follow my live location">📡 Live</button>
     <button id="mode-btn" class="btn btn-ghost">🕸 Wireframe</button>
     <button id="orbit-btn" class="btn btn-ghost">⟳ Orbit</button>
     <button id="top-btn" class="btn btn-ghost">⬇ Top-down</button>
@@ -349,6 +362,7 @@
       searchBtn: document.getElementById('search-btn'),
       changeKeyBtn: document.getElementById('change-key-btn'),
       toolbar: document.getElementById('toolbar'),
+      liveBtn: document.getElementById('live-btn'),
       modeBtn: document.getElementById('mode-btn'),
       orbitBtn: document.getElementById('orbit-btn'),
       topBtn: document.getElementById('top-btn'),
@@ -372,7 +386,17 @@
     let deckLoadPromise = null;
     let wireViewState = null;
     let wireDataCenter = null;     // center of the currently loaded OSM data
+    let wireTarget = null;         // searched address shown as beacon
+    let lastWireData = { buildings: [], roads: [] };
+    let wireLoading = false;
     let orbitAnimation = null;
+    let mapsLib = null;            // maps3d library handle (Polygon3D/Polyline3D for the live dot)
+
+    // Live location tracking
+    let liveWatchId = null;
+    let livePos = null;            // { lat, lng, accuracy }
+    let liveTrail = [];            // movement history
+    let liveCore = null, liveGlow = null, liveTrailLine = null; // photoreal overlay elements
 
     function showToast(message, ms = 5000, info = false) {
       els.toast.textContent = message;
@@ -400,6 +424,7 @@
         loadMapsApi(key);
 
         const maps3dLib = await google.maps.importLibrary('maps3d');
+        mapsLib = maps3dLib;
         const Map3DElement = maps3dLib.Map3DElement;
         Marker3DElement = maps3dLib.Marker3DElement || null;
         await google.maps.importLibrary('geocoding');
@@ -439,6 +464,7 @@
         const loc = best.geometry.location;
         const target = { lat: loc.lat(), lng: loc.lng() };
         currentTarget = target;
+        wireTarget = target; // beacon marks searched addresses only
 
         els.locationLabel.textContent = '📍 ' + best.formatted_address;
         els.locationLabel.classList.add('visible');
@@ -546,7 +572,8 @@
       return { buildings, roads };
     }
 
-    function makeWireLayers(data, target) {
+    function makeWireLayers() {
+      const data = lastWireData, target = wireTarget;
       const layers = [
         new deck.PathLayer({
           id: 'roads',
@@ -573,7 +600,8 @@
           material: false,
         }),
       ];
-      if (target) {
+      // Skip the address beacon when it would sit on top of the live dot.
+      if (target && !(livePos && distMeters(target, livePos) < 30)) {
         layers.push(new deck.ColumnLayer({
           id: 'beacon',
           data: [target],
@@ -584,44 +612,91 @@
           diskResolution: 10,
         }));
       }
+      // Live layers ignore the depth buffer so the dot and trail stay visible
+      // even when a building stands between them and the camera.
+      const overlay = { parameters: { depthCompare: 'always', depthWriteEnabled: false } };
+      if (liveTrail.length > 1) {
+        layers.push(new deck.PathLayer({
+          id: 'live-trail',
+          data: [{ path: liveTrail.map(t => [t.lng, t.lat]) }],
+          getPath: d => d.path,
+          getColor: [76, 141, 255, 190],
+          widthMinPixels: 3,
+          ...overlay,
+        }));
+      }
+      if (livePos) {
+        const halo = Math.min(Math.max(livePos.accuracy, 10), 40);
+        layers.push(
+          new deck.ScatterplotLayer({
+            id: 'live-halo', data: [livePos], radiusUnits: 'meters',
+            getPosition: d => [d.lng, d.lat], getRadius: halo, getFillColor: [76, 141, 255, 45], ...overlay,
+          }),
+          new deck.ScatterplotLayer({
+            id: 'live-glow', data: [livePos], radiusUnits: 'meters',
+            getPosition: d => [d.lng, d.lat], getRadius: 8, getFillColor: [76, 141, 255, 110], ...overlay,
+          }),
+          new deck.ScatterplotLayer({
+            id: 'live-core', data: [livePos], radiusUnits: 'meters',
+            getPosition: d => [d.lng, d.lat], getRadius: 3.2, getFillColor: [90, 160, 255, 255], ...overlay,
+          }),
+          new deck.ScatterplotLayer({
+            id: 'live-center', data: [livePos], radiusUnits: 'meters',
+            getPosition: d => [d.lng, d.lat], getRadius: 1.1, getFillColor: [225, 240, 255, 255], ...overlay,
+          }),
+        );
+      }
       return layers;
     }
 
-    async function loadWireArea(target, flyIn) {
-      await loadDeckLibrary();
-      showToast('Fetching building data from OpenStreetMap…', 30000, true);
-      const json = await fetchOsmArea(target.lat, target.lng, WIRE_RADIUS_M);
-      els.toast.classList.remove('visible');
+    function refreshWireLayers() {
+      if (deckgl) deckgl.setProps({ layers: makeWireLayers() });
+    }
 
-      const data = parseOsm(json);
-      if (!data.buildings.length) {
-        showToast('OpenStreetMap has no building outlines mapped in this area.');
-      }
-      wireDataCenter = target;
+    async function loadWireArea(target, flyIn, moveCamera = true) {
+      if (wireLoading) return;
+      wireLoading = true;
+      try {
+        await loadDeckLibrary();
+        showToast('Fetching building data from OpenStreetMap…', 30000, true);
+        const json = await fetchOsmArea(target.lat, target.lng, WIRE_RADIUS_M);
+        els.toast.classList.remove('visible');
 
-      const targetViewState = {
-        longitude: target.lng,
-        latitude: target.lat,
-        zoom: 15.8,
-        pitch: 57,
-        bearing: 0,
-      };
+        const data = parseOsm(json);
+        if (!data.buildings.length) {
+          showToast('OpenStreetMap has no building outlines mapped in this area.');
+        }
+        wireDataCenter = target;
+        lastWireData = data;
 
-      if (!deckgl) {
-        wireViewState = targetViewState;
-        deckgl = new deck.DeckGL({
-          container: els.wireContainer,
-          initialViewState: wireViewState,
-          controller: { maxPitch: 85, inertia: 300 },
-          onViewStateChange: ({ viewState }) => { wireViewState = viewState; },
-          layers: makeWireLayers(data, target),
-        });
-      } else {
-        const vs = flyIn
-          ? { ...targetViewState, transitionDuration: 2500, transitionInterpolator: new deck.FlyToInterpolator() }
-          : targetViewState;
-        wireViewState = targetViewState;
-        deckgl.setProps({ layers: makeWireLayers(data, target), initialViewState: vs });
+        const targetViewState = {
+          longitude: target.lng,
+          latitude: target.lat,
+          zoom: 15.8,
+          pitch: 57,
+          bearing: 0,
+        };
+
+        if (!deckgl) {
+          wireViewState = targetViewState;
+          deckgl = new deck.DeckGL({
+            container: els.wireContainer,
+            initialViewState: wireViewState,
+            controller: { maxPitch: 85, inertia: 300 },
+            onViewStateChange: ({ viewState }) => { wireViewState = viewState; },
+            layers: makeWireLayers(),
+          });
+        } else if (moveCamera) {
+          const vs = flyIn
+            ? { ...targetViewState, transitionDuration: 2500, transitionInterpolator: new deck.FlyToInterpolator() }
+            : targetViewState;
+          wireViewState = targetViewState;
+          deckgl.setProps({ layers: makeWireLayers(), initialViewState: vs });
+        } else {
+          deckgl.setProps({ layers: makeWireLayers() });
+        }
+      } finally {
+        wireLoading = false;
       }
     }
 
@@ -658,6 +733,157 @@
       orbitAnimation = requestAnimationFrame(step);
     }
 
+    /* ================= Live location tracking ================= */
+
+    function distMeters(a, b) {
+      const dLat = (b.lat - a.lat) * 111320;
+      const dLng = (b.lng - a.lng) * 111320 * Math.cos(a.lat * Math.PI / 180);
+      return Math.hypot(dLat, dLng);
+    }
+
+    function circleCoords(lat, lng, radius, altitude) {
+      const dLat = radius / 111320;
+      const dLng = radius / (111320 * Math.cos(lat * Math.PI / 180));
+      const pts = [];
+      for (let i = 0; i <= 32; i++) {
+        const a = (i / 32) * 2 * Math.PI;
+        pts.push({ lat: lat + Math.sin(a) * dLat, lng: lng + Math.cos(a) * dLng, altitude });
+      }
+      return pts;
+    }
+
+    function updatePhotoLiveDot() {
+      if (!map3d || !mapsLib?.Polygon3DElement || !livePos) return;
+      // Google renamed these props in the alpha channel; support both.
+      const polyProp = 'path' in mapsLib.Polygon3DElement.prototype ? 'path' : 'outerCoordinates';
+      const lineProp = mapsLib.Polyline3DElement && 'path' in mapsLib.Polyline3DElement.prototype ? 'path' : 'coordinates';
+      const halo = Math.min(Math.max(livePos.accuracy, 10), 40);
+      if (!liveGlow) {
+        liveGlow = new mapsLib.Polygon3DElement({
+          [polyProp]: circleCoords(livePos.lat, livePos.lng, halo, 0.8),
+          fillColor: 'rgba(76, 141, 255, 0.28)',
+          strokeColor: 'rgba(76, 141, 255, 0.5)',
+          strokeWidth: 1,
+          altitudeMode: 'RELATIVE_TO_GROUND',
+          drawsOccludedSegments: true,
+        });
+        liveCore = new mapsLib.Polygon3DElement({
+          [polyProp]: circleCoords(livePos.lat, livePos.lng, 3.2, 1.4),
+          fillColor: 'rgba(120, 175, 255, 0.98)',
+          strokeColor: 'rgba(235, 245, 255, 0.95)',
+          strokeWidth: 2,
+          altitudeMode: 'RELATIVE_TO_GROUND',
+          drawsOccludedSegments: true,
+        });
+        map3d.append(liveGlow);
+        map3d.append(liveCore);
+      } else {
+        liveGlow[polyProp] = circleCoords(livePos.lat, livePos.lng, halo, 0.8);
+        liveCore[polyProp] = circleCoords(livePos.lat, livePos.lng, 3.2, 1.4);
+      }
+      if (liveTrail.length > 1 && mapsLib.Polyline3DElement) {
+        const coords = liveTrail.map(t => ({ lat: t.lat, lng: t.lng, altitude: 1 }));
+        if (!liveTrailLine) {
+          liveTrailLine = new mapsLib.Polyline3DElement({
+            [lineProp]: coords,
+            strokeColor: 'rgba(76, 141, 255, 0.85)',
+            strokeWidth: 6,
+            altitudeMode: 'RELATIVE_TO_GROUND',
+            drawsOccludedSegments: true,
+          });
+          map3d.append(liveTrailLine);
+        } else {
+          liveTrailLine[lineProp] = coords;
+        }
+      }
+    }
+
+    function removePhotoLiveDot() {
+      for (const el of [liveGlow, liveCore, liveTrailLine]) el?.remove();
+      liveGlow = liveCore = liveTrailLine = null;
+    }
+
+    function onLiveFix(pos) {
+      const p = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy || 15,
+      };
+      const first = !livePos;
+      const moved = first ? Infinity : distMeters(livePos, p);
+      livePos = p;
+      if (!liveTrail.length || distMeters(liveTrail[liveTrail.length - 1], p) > 2) {
+        liveTrail.push(p);
+        if (liveTrail.length > 600) liveTrail.shift();
+      }
+      currentTarget = { lat: p.lat, lng: p.lng }; // camera presets now orbit around you
+
+      if (mode === 'photo') {
+        updatePhotoLiveDot();
+        // Fixed follow framing: reading tilt/range mid-flight compounds drift.
+        if (map3d && (first || moved > 3)) {
+          map3d.flyCameraTo({
+            endCamera: {
+              center: { lat: p.lat, lng: p.lng, altitude: 0 },
+              tilt: 62,
+              range: 350,
+              heading: map3d.heading ?? 0,
+            },
+            durationMillis: first ? 2500 : 900,
+          });
+        }
+      } else {
+        refreshWireLayers();
+        if (deckgl && (first || moved > 3)) {
+          wireCamera(
+            first ? { longitude: p.lng, latitude: p.lat, zoom: 16.6, pitch: 60 }
+                  : { longitude: p.lng, latitude: p.lat },
+            first ? 2000 : 800);
+        }
+        // walked near the edge of the loaded OSM area → fetch the next chunk
+        if (wireDataCenter && distMeters(p, wireDataCenter) > WIRE_RADIUS_M * 0.65) {
+          loadWireArea({ lat: p.lat, lng: p.lng }, false, false).catch(() => {});
+        }
+      }
+    }
+
+    function onLiveError(err) {
+      if (err.code === 1) { // permission denied — no point keeping the watch
+        stopLive();
+        showToast('Location permission denied. Allow location access for this site and try again.');
+        return;
+      }
+      // POSITION_UNAVAILABLE / TIMEOUT are transient GPS dropouts — keep watching.
+      if (!livePos) showToast('Waiting for a GPS signal…', 4000, true);
+    }
+
+    function stopLive() {
+      if (liveWatchId != null) navigator.geolocation.clearWatch(liveWatchId);
+      liveWatchId = null;
+      livePos = null;
+      liveTrail = [];
+      removePhotoLiveDot();
+      refreshWireLayers();
+      els.liveBtn.classList.remove('btn-live-active');
+      els.liveBtn.textContent = '📡 Live';
+    }
+
+    function toggleLive() {
+      if (liveWatchId != null) { stopLive(); return; }
+      if (!navigator.geolocation) {
+        showToast('This browser has no geolocation support. Note: location requires HTTPS (or localhost).');
+        return;
+      }
+      els.liveBtn.classList.add('btn-live-active');
+      els.liveBtn.textContent = '📡 Tracking…';
+      showToast('Waiting for a GPS fix…', 8000, true);
+      liveWatchId = navigator.geolocation.watchPosition(onLiveFix, onLiveError, {
+        enableHighAccuracy: true,
+        maximumAge: 1000,
+        timeout: 20000,
+      });
+    }
+
     /* ================= Mode switching & camera presets ================= */
 
     function updateModeUI() {
@@ -680,6 +906,10 @@
           if (!wireDataCenter || wireDataCenter.lat !== target.lat || wireDataCenter.lng !== target.lng) {
             await loadWireArea(target, false);
           }
+          refreshWireLayers(); // pick up the latest live-location state
+          if (livePos) {
+            wireCamera({ longitude: livePos.lng, latitude: livePos.lat, zoom: 16.6, pitch: 60 }, 1500);
+          }
         } catch (err) {
           console.error(err);
           mode = 'photo';
@@ -690,6 +920,7 @@
         mode = 'photo';
         stopOrbit();
         updateModeUI();
+        if (livePos) updatePhotoLiveDot();
       }
     }
 
@@ -742,6 +973,7 @@
       location.reload();
     });
 
+    els.liveBtn.addEventListener('click', toggleLive);
     els.modeBtn.addEventListener('click', toggleMode);
     els.orbitBtn.addEventListener('click', () => flyTo(65, 700, true));
     els.topBtn.addEventListener('click', () => flyTo(0, 900));

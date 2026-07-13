@@ -10,6 +10,7 @@ A single-page website: type any address (or landmark, or city) and the map flies
 - **Camera presets** — one-click *Orbit* (fly a full circle around the location), *Top-down*, and *Low angle* views, in both modes.
 - **Wireframe mode** — a 🕸 toggle switches to untextured 3D: buildings from OpenStreetMap footprints extruded to their mapped heights and drawn as glowing wireframes (taller buildings glow brighter) over a dark ground with road lines. No Google 3D coverage needed — works anywhere OSM has building outlines.
 - **3D marker** with the resolved address pinned at the location (a beacon column in wireframe mode).
+- **📡 Live tracking** — one tap streams your device's location onto the map as a glowing blue dot with an accuracy halo and a trail of your movement, and the camera follows you as you move. Works in both modes; the dot and trail stay visible even when buildings stand between you and the camera. In wireframe mode, walking near the edge of the loaded area automatically fetches the next chunk of buildings.
 - **No build step, no server code** — one `index.html` file. Your API key is stored only in your browser's `localStorage`.
 
 ## Setup (one time, ~5 minutes)
@@ -40,6 +41,8 @@ npx serve map-3d-viewer
 On first load the page asks for your API key, saves it in `localStorage`, and drops you at the Eiffel Tower. Type an address and hit **View in 3D**. Use the 🔑 button to swap keys later.
 
 ## Notes & limitations
+
+- **Live tracking needs a secure context**: browsers only expose geolocation on `https://` pages or `http://localhost`. Running locally is fine; if you serve it to your phone over the LAN you'll need HTTPS (e.g. [Caddy](https://caddyserver.com/), `ngrok`, or any static host with TLS). GPS accuracy indoors can be tens of meters — that's what the halo around the dot shows. Your location goes only to your own browser's map rendering; this app has no backend.
 
 - Photorealistic 3D Maps ship in the Maps JavaScript API **alpha channel** (`v=alpha` in the loader). Google may evolve the API surface; if something breaks, check the [official docs](https://developers.google.com/maps/documentation/javascript/3d-maps-overview).
 - Photorealistic 3D coverage is broad (thousands of cities) but not global. Areas without 3D coverage fall back to terrain + satellite imagery draped in 3D.
