@@ -13,6 +13,7 @@
       --text-dim: #9aa3b2;
       --accent: #4c8dff;
       --accent-hover: #6ba1ff;
+      --wire: #00ffaa;
       --danger: #ff5d5d;
       --radius: 14px;
     }
@@ -27,10 +28,18 @@
       overflow: hidden;
     }
 
-    #map-container {
+    #map-container, #wire-container {
       position: absolute;
       inset: 0;
     }
+
+    #wire-container {
+      display: none;
+      background: radial-gradient(1000px 700px at 50% 30%, #0b1220, #05070c);
+    }
+
+    #wire-container.active { display: block; }
+    #map-container.hidden { display: none; }
 
     gmp-map-3d {
       width: 100%;
@@ -94,6 +103,13 @@
     }
     .btn-ghost:hover { background: rgba(255, 255, 255, 0.16); }
 
+    .btn-wire-active {
+      background: rgba(0, 255, 170, 0.15);
+      color: var(--wire);
+      box-shadow: inset 0 0 0 1px rgba(0, 255, 170, 0.4);
+    }
+    .btn-wire-active:hover { background: rgba(0, 255, 170, 0.25); }
+
     /* ---------- Toolbar (bottom) ---------- */
     #toolbar {
       position: absolute;
@@ -135,6 +151,19 @@
 
     #location-label.visible { display: block; }
 
+    #osm-credit {
+      position: absolute;
+      bottom: 6px;
+      left: 8px;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.45);
+      z-index: 11;
+      display: none;
+    }
+
+    #osm-credit.visible { display: block; }
+    #osm-credit a { color: rgba(255, 255, 255, 0.6); }
+
     /* ---------- Toast ---------- */
     #toast {
       position: absolute;
@@ -154,6 +183,8 @@
       max-width: calc(100% - 32px);
       text-align: center;
     }
+
+    #toast.info { background: #2b3f66; }
 
     #toast.visible {
       opacity: 1;
@@ -254,6 +285,7 @@
 </head>
 <body>
   <div id="map-container"></div>
+  <div id="wire-container"></div>
 
   <!-- API key entry -->
   <div id="key-overlay">
@@ -261,8 +293,9 @@
       <h1>🌍 3D Address Explorer</h1>
       <p>
         Type any address and fly to a photorealistic 3D view of it, powered by
-        Google Maps. To start, paste your Google Maps API key. It is stored only
-        in your browser (localStorage) and sent only to Google.
+        Google Maps — or flip to a neon wireframe view built from OpenStreetMap
+        building data. To start, paste your Google Maps API key. It is stored
+        only in your browser (localStorage) and sent only to Google.
       </p>
       <ol>
         <li>Create a key in the <a href="https://console.cloud.google.com/google/maps-apis/credentials" target="_blank" rel="noopener">Google Cloud Console</a></li>
@@ -285,15 +318,27 @@
   <div id="location-label"></div>
 
   <div id="toolbar">
+    <button id="mode-btn" class="btn btn-ghost">🕸 Wireframe</button>
     <button id="orbit-btn" class="btn btn-ghost">⟳ Orbit</button>
     <button id="top-btn" class="btn btn-ghost">⬇ Top-down</button>
     <button id="street-btn" class="btn btn-ghost">👁 Low angle</button>
   </div>
 
+  <div id="osm-credit">Building data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div>
+
   <div id="toast"></div>
 
   <script>
     const STORAGE_KEY = 'gmaps-3d-explorer-key';
+    const DECK_CDN = [
+      'https://unpkg.com/deck.gl@9.0.36/dist.min.js',
+      'https://cdn.jsdelivr.net/npm/deck.gl@9.0.36/dist.min.js',
+    ];
+    const OVERPASS_MIRRORS = [
+      'https://overpass-api.de/api/interpreter',
+      'https://overpass.kumi.systems/api/interpreter',
+    ];
+    const WIRE_RADIUS_M = 700; // how far around the address to fetch buildings
 
     const els = {
       overlay: document.getElementById('key-overlay'),
@@ -304,11 +349,14 @@
       searchBtn: document.getElementById('search-btn'),
       changeKeyBtn: document.getElementById('change-key-btn'),
       toolbar: document.getElementById('toolbar'),
+      modeBtn: document.getElementById('mode-btn'),
       orbitBtn: document.getElementById('orbit-btn'),
       topBtn: document.getElementById('top-btn'),
       streetBtn: document.getElementById('street-btn'),
       locationLabel: document.getElementById('location-label'),
       mapContainer: document.getElementById('map-container'),
+      wireContainer: document.getElementById('wire-container'),
+      osmCredit: document.getElementById('osm-credit'),
       toast: document.getElementById('toast'),
     };
 
@@ -316,11 +364,19 @@
     let geocoder = null;
     let marker = null;
     let Marker3DElement = null;
-    let currentTarget = null;   // { lat, lng, altitude }
+    let currentTarget = null;      // { lat, lng }
     let toastTimer = null;
 
-    function showToast(message, ms = 5000) {
+    let mode = 'photo';            // 'photo' | 'wire'
+    let deckgl = null;             // deck.gl instance
+    let deckLoadPromise = null;
+    let wireViewState = null;
+    let wireDataCenter = null;     // center of the currently loaded OSM data
+    let orbitAnimation = null;
+
+    function showToast(message, ms = 5000, info = false) {
       els.toast.textContent = message;
+      els.toast.classList.toggle('info', info);
       els.toast.classList.add('visible');
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => els.toast.classList.remove('visible'), ms);
@@ -372,7 +428,7 @@
 
     async function searchAddress() {
       const query = els.addressInput.value.trim();
-      if (!query || !geocoder || !map3d) return;
+      if (!query || !geocoder) return;
 
       setSearching(true);
       try {
@@ -381,32 +437,36 @@
 
         const best = results[0];
         const loc = best.geometry.location;
-        const target = { lat: loc.lat(), lng: loc.lng(), altitude: 0 };
+        const target = { lat: loc.lat(), lng: loc.lng() };
         currentTarget = target;
 
-        // Scale the viewing distance to how big the geocoded area is:
-        // a house gets a close-up, a whole city gets a wide shot.
-        let range = 500;
-        const viewport = best.geometry.viewport;
-        if (viewport && google.maps.geometry?.spherical) {
-          const diag = google.maps.geometry.spherical.computeDistanceBetween(
-            viewport.getNorthEast(), viewport.getSouthWest());
-          range = Math.min(Math.max(diag * 0.9, 250), 60000);
-        }
-
-        map3d.flyCameraTo({
-          endCamera: {
-            center: { ...target, altitude: 50 },
-            tilt: 65,
-            range,
-            heading: 0,
-          },
-          durationMillis: 3500,
-        });
-
-        placeMarker(target, best.formatted_address);
         els.locationLabel.textContent = '📍 ' + best.formatted_address;
         els.locationLabel.classList.add('visible');
+
+        if (mode === 'wire') {
+          await loadWireArea(target, true);
+        } else {
+          // Scale the viewing distance to how big the geocoded area is:
+          // a house gets a close-up, a whole city gets a wide shot.
+          let range = 500;
+          const viewport = best.geometry.viewport;
+          if (viewport && google.maps.geometry?.spherical) {
+            const diag = google.maps.geometry.spherical.computeDistanceBetween(
+              viewport.getNorthEast(), viewport.getSouthWest());
+            range = Math.min(Math.max(diag * 0.9, 250), 60000);
+          }
+
+          map3d.flyCameraTo({
+            endCamera: {
+              center: { ...target, altitude: 50 },
+              tilt: 65,
+              range,
+              heading: 0,
+            },
+            durationMillis: 3500,
+          });
+          placeMarker(target, best.formatted_address);
+        }
       } catch (err) {
         console.error(err);
         showToast(`No location found for “${query}”. Try a more specific address.`);
@@ -416,7 +476,7 @@
     }
 
     function placeMarker(target, label) {
-      if (!Marker3DElement) return;
+      if (!Marker3DElement || !map3d) return;
       if (marker) marker.remove();
       marker = new Marker3DElement({
         position: { lat: target.lat, lng: target.lng, altitude: 20 },
@@ -427,7 +487,221 @@
       map3d.append(marker);
     }
 
+    /* ================= Wireframe mode (deck.gl + OpenStreetMap) ================= */
+
+    function loadDeckLibrary() {
+      if (window.deck) return Promise.resolve();
+      if (deckLoadPromise) return deckLoadPromise;
+      deckLoadPromise = new Promise((resolve, reject) => {
+        const tryLoad = i => {
+          if (i >= DECK_CDN.length) { deckLoadPromise = null; reject(new Error('deck.gl failed to load')); return; }
+          const s = document.createElement('script');
+          s.src = DECK_CDN[i];
+          s.onload = () => resolve();
+          s.onerror = () => { s.remove(); tryLoad(i + 1); };
+          document.head.appendChild(s);
+        };
+        tryLoad(0);
+      });
+      return deckLoadPromise;
+    }
+
+    async function fetchOsmArea(lat, lng, radius) {
+      const query = `[out:json][timeout:30];(way["building"](around:${radius},${lat},${lng});way["highway"](around:${radius},${lat},${lng}););out tags geom;`;
+      let lastErr = null;
+      for (const endpoint of OVERPASS_MIRRORS) {
+        try {
+          const resp = await fetch(endpoint, {
+            method: 'POST',
+            body: 'data=' + encodeURIComponent(query),
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          });
+          if (!resp.ok) throw new Error('overpass ' + resp.status);
+          return await resp.json();
+        } catch (e) { lastErr = e; }
+      }
+      throw lastErr;
+    }
+
+    function buildingHeight(tags) {
+      const h = parseFloat(tags.height);
+      if (!isNaN(h) && h > 0) return h;
+      const levels = parseFloat(tags['building:levels']);
+      if (!isNaN(levels) && levels > 0) return levels * 3.2;
+      return 12; // sensible default for unmapped heights
+    }
+
+    function parseOsm(json) {
+      const buildings = [], roads = [];
+      for (const el of json.elements || []) {
+        if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
+        const coords = el.geometry.map(g => [g.lon, g.lat]);
+        const tags = el.tags || {};
+        if (tags.building) {
+          buildings.push({ polygon: coords, height: buildingHeight(tags) });
+        } else if (tags.highway) {
+          roads.push({ path: coords });
+        }
+      }
+      return { buildings, roads };
+    }
+
+    function makeWireLayers(data, target) {
+      const layers = [
+        new deck.PathLayer({
+          id: 'roads',
+          data: data.roads,
+          getPath: d => d.path,
+          getColor: [70, 110, 160, 130],
+          widthMinPixels: 1.5,
+        }),
+        new deck.PolygonLayer({
+          id: 'buildings',
+          data: data.buildings,
+          extruded: true,
+          wireframe: true,
+          filled: true,
+          getPolygon: d => d.polygon,
+          getElevation: d => d.height,
+          getFillColor: [8, 14, 22, 215],
+          getLineColor: d => {
+            // taller buildings glow brighter
+            const t = Math.min(d.height / 120, 1);
+            return [Math.round(t * 190), 255, 170, 255];
+          },
+          lineWidthMinPixels: 1,
+          material: false,
+        }),
+      ];
+      if (target) {
+        layers.push(new deck.ColumnLayer({
+          id: 'beacon',
+          data: [target],
+          getPosition: d => [d.lng, d.lat],
+          radius: 4,
+          getElevation: 300,
+          getFillColor: [255, 80, 120, 200],
+          diskResolution: 10,
+        }));
+      }
+      return layers;
+    }
+
+    async function loadWireArea(target, flyIn) {
+      await loadDeckLibrary();
+      showToast('Fetching building data from OpenStreetMap…', 30000, true);
+      const json = await fetchOsmArea(target.lat, target.lng, WIRE_RADIUS_M);
+      els.toast.classList.remove('visible');
+
+      const data = parseOsm(json);
+      if (!data.buildings.length) {
+        showToast('OpenStreetMap has no building outlines mapped in this area.');
+      }
+      wireDataCenter = target;
+
+      const targetViewState = {
+        longitude: target.lng,
+        latitude: target.lat,
+        zoom: 15.8,
+        pitch: 57,
+        bearing: 0,
+      };
+
+      if (!deckgl) {
+        wireViewState = targetViewState;
+        deckgl = new deck.DeckGL({
+          container: els.wireContainer,
+          initialViewState: wireViewState,
+          controller: { maxPitch: 85, inertia: 300 },
+          onViewStateChange: ({ viewState }) => { wireViewState = viewState; },
+          layers: makeWireLayers(data, target),
+        });
+      } else {
+        const vs = flyIn
+          ? { ...targetViewState, transitionDuration: 2500, transitionInterpolator: new deck.FlyToInterpolator() }
+          : targetViewState;
+        wireViewState = targetViewState;
+        deckgl.setProps({ layers: makeWireLayers(data, target), initialViewState: vs });
+      }
+    }
+
+    function stopOrbit() {
+      if (orbitAnimation) { cancelAnimationFrame(orbitAnimation); orbitAnimation = null; }
+    }
+
+    function wireCamera(patch, durationMs = 1500) {
+      if (!deckgl || !wireViewState) return;
+      stopOrbit();
+      wireViewState = { ...wireViewState, ...patch };
+      deckgl.setProps({
+        initialViewState: {
+          ...wireViewState,
+          transitionDuration: durationMs,
+          transitionInterpolator: new deck.FlyToInterpolator(),
+        },
+      });
+    }
+
+    function wireOrbit() {
+      if (!deckgl || !wireViewState) return;
+      stopOrbit();
+      const start = performance.now();
+      const startBearing = wireViewState.bearing || 0;
+      const DURATION = 30000;
+      const step = now => {
+        const t = (now - start) / DURATION;
+        if (t >= 1) { orbitAnimation = null; return; }
+        wireViewState = { ...wireViewState, bearing: (startBearing + t * 360) % 360 };
+        deckgl.setProps({ initialViewState: { ...wireViewState } });
+        orbitAnimation = requestAnimationFrame(step);
+      };
+      orbitAnimation = requestAnimationFrame(step);
+    }
+
+    /* ================= Mode switching & camera presets ================= */
+
+    function updateModeUI() {
+      const wire = mode === 'wire';
+      els.modeBtn.textContent = wire ? '🏙 Photoreal' : '🕸 Wireframe';
+      els.modeBtn.classList.toggle('btn-wire-active', wire);
+      els.wireContainer.classList.toggle('active', wire);
+      els.mapContainer.classList.toggle('hidden', wire);
+      els.osmCredit.classList.toggle('visible', wire);
+    }
+
+    async function toggleMode() {
+      if (mode === 'photo') {
+        mode = 'wire';
+        updateModeUI();
+        // Use the searched address, or whatever the 3D map is currently looking at.
+        const target = currentTarget ||
+          (map3d?.center ? { lat: map3d.center.lat, lng: map3d.center.lng } : { lat: 48.858370, lng: 2.294481 });
+        try {
+          if (!wireDataCenter || wireDataCenter.lat !== target.lat || wireDataCenter.lng !== target.lng) {
+            await loadWireArea(target, false);
+          }
+        } catch (err) {
+          console.error(err);
+          mode = 'photo';
+          updateModeUI();
+          showToast('Could not load wireframe data (OpenStreetMap may be busy — try again in a moment).');
+        }
+      } else {
+        mode = 'photo';
+        stopOrbit();
+        updateModeUI();
+      }
+    }
+
     function flyTo(tilt, range, orbit = false) {
+      if (mode === 'wire') {
+        // tilt/range → pitch/zoom equivalents for deck.gl
+        if (!deckgl) { showToast('Search for an address first.'); return; }
+        if (orbit) { wireOrbit(); return; }
+        const zoom = range <= 300 ? 17 : range <= 800 ? 15.8 : 14.5;
+        wireCamera({ pitch: Math.min(tilt, 85), zoom });
+        return;
+      }
       if (!map3d || !currentTarget) {
         showToast('Search for an address first.');
         return;
@@ -445,7 +719,8 @@
       }
     }
 
-    // ---------- Wire up UI ----------
+    /* ================= Wire up UI ================= */
+
     els.keySubmit.addEventListener('click', () => {
       const key = els.keyInput.value.trim();
       if (!key) { showToast('Please paste an API key.'); return; }
@@ -467,6 +742,7 @@
       location.reload();
     });
 
+    els.modeBtn.addEventListener('click', toggleMode);
     els.orbitBtn.addEventListener('click', () => flyTo(65, 700, true));
     els.topBtn.addEventListener('click', () => flyTo(0, 900));
     els.streetBtn.addEventListener('click', () => flyTo(80, 250));

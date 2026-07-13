@@ -1,14 +1,15 @@
 # 🌍 3D Address Explorer
 
-A single-page website: type any address (or landmark, or city) and the map flies to a **photorealistic 3D view** of that location, powered by Google Maps Photorealistic 3D Maps.
+A single-page website: type any address (or landmark, or city) and the map flies to a **photorealistic 3D view** of that location, powered by Google Maps Photorealistic 3D Maps — or flip to a **neon wireframe view** of the same area built from OpenStreetMap building data.
 
 ## Features
 
 - **Address search** — type an address, press Enter, and the camera flies to it with a smooth cinematic animation.
 - **Photorealistic 3D** — real building geometry and textures (the same 3D imagery as Google Earth), not flat satellite tiles.
 - **Smart zoom** — a street address gets a close-up; a whole city gets a wide aerial shot (viewing distance scales with the geocoded area).
-- **Camera presets** — one-click *Orbit* (fly a full circle around the location), *Top-down*, and *Low angle* views.
-- **3D marker** with the resolved address pinned at the location.
+- **Camera presets** — one-click *Orbit* (fly a full circle around the location), *Top-down*, and *Low angle* views, in both modes.
+- **Wireframe mode** — a 🕸 toggle switches to untextured 3D: buildings from OpenStreetMap footprints extruded to their mapped heights and drawn as glowing wireframes (taller buildings glow brighter) over a dark ground with road lines. No Google 3D coverage needed — works anywhere OSM has building outlines.
+- **3D marker** with the resolved address pinned at the location (a beacon column in wireframe mode).
 - **No build step, no server code** — one `index.html` file. Your API key is stored only in your browser's `localStorage`.
 
 ## Setup (one time, ~5 minutes)
@@ -44,9 +45,23 @@ On first load the page asks for your API key, saves it in `localStorage`, and dr
 - Photorealistic 3D coverage is broad (thousands of cities) but not global. Areas without 3D coverage fall back to terrain + satellite imagery draped in 3D.
 - The key entry screen is a convenience for local use. For a public deployment, hardcode a **domain-restricted** key in `index.html` instead of asking visitors for one.
 
+- Wireframe mode fetches live data from the public [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) (with a mirror fallback). It's a free shared service — occasional slowness or rate limiting is normal; just retry. Building height accuracy depends on what OSM contributors have mapped: unmapped heights fall back to `building:levels × 3.2 m`, or 12 m.
+- Wireframe building data covers a ~700 m radius around the searched address (multipolygon buildings — courtyards, complex outlines — are simplified to their outer ways).
+
 ## How it works
+
+**Photorealistic mode**
 
 1. The Google Maps JS API is loaded with the official bootstrap loader (`v=alpha`).
 2. `google.maps.importLibrary('maps3d')` provides `Map3DElement` — the `<gmp-map-3d>` web component that renders photorealistic 3D tiles.
 3. On search, `google.maps.Geocoder` resolves the address to coordinates + a viewport.
 4. `map3d.flyCameraTo(...)` animates the camera to the target; the viewing range is derived from the viewport's diagonal so the framing matches the size of the place.
+
+**Wireframe mode**
+
+1. [deck.gl](https://deck.gl) is lazy-loaded from a CDN the first time you toggle the mode.
+2. Building footprints (`way["building"]`) and roads (`way["highway"]`) within 700 m of the target are fetched from the Overpass API as raw geometry + tags.
+3. Buildings are rendered with a `PolygonLayer` (`extruded: true, wireframe: true`) — height from the `height` tag, `building:levels`, or a default; roads with a `PathLayer`; the searched address gets a `ColumnLayer` beacon.
+4. Camera presets drive deck.gl's view state with `FlyToInterpolator` transitions; Orbit animates the bearing through a full 360°.
+
+Building data in wireframe mode is © OpenStreetMap contributors ([ODbL](https://www.openstreetmap.org/copyright)) — the attribution shown in the corner is required if you deploy this publicly.
